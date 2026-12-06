@@ -1,5 +1,6 @@
 import { setStatusMessage } from "../../index";
 import { ensureXmppHotfix, XmppHub, type XmppSession } from "../xmpp/xmpp";
+import { startXmppTcpServer } from "../xmpp/tcp";
 
 interface MatchmakingPayload {
   region?: string;
@@ -29,6 +30,15 @@ export function startMatchmakingWebSocket(port: number = 5555) {
     }
   } catch (error) {
     console.error(`[XMPP] Could not write the XMPP hotfix: ${error}`);
+  }
+
+  // Older clients (Season 1 and similar) speak XMPP over plain TCP.
+  try {
+    startXmppTcpServer(xmppHub, Number(process.env.XMPP_PORT || 5222), (message) =>
+      setStatusMessage(`\x1b[35m[XMPP]\x1b[0m ${message}`)
+    );
+  } catch (error) {
+    console.error(`[XMPP] Could not start the TCP listener: ${error}`);
   }
 
   Bun.serve<SocketData>({

@@ -20,8 +20,19 @@ fs.writeFileSync(
   fs.readFileSync(path.join(root, "src/utils/xmpp/xmpp.ts"), "utf8").replace('from "./stanza"', 'from "./stanza.ts"')
 );
 
-const { XmppHub, ensureXmppHotfix } = await import(pathToFileURL(path.join(stage, "xmpp.ts")).href);
-const { parseXml, text } = await import(pathToFileURL(path.join(stage, "stanza.ts")).href);
+fs.writeFileSync(
+  path.join(stage, "tcp.ts"),
+  fs
+    .readFileSync(path.join(root, "src/utils/xmpp/tcp.ts"), "utf8")
+    .replace('from "./stanza"', 'from "./stanza.ts"')
+    .replace('from "./xmpp"', 'from "./xmpp.ts"')
+);
+
+const { XmppHub, ensureXmppHotfix, xmppHotfixBlock, applyXmppBlock } = await import(
+  pathToFileURL(path.join(stage, "xmpp.ts")).href
+);
+const { parseXml, text, StreamSplitter } = await import(pathToFileURL(path.join(stage, "stanza.ts")).href);
+const { XmppTcpConnection } = await import(pathToFileURL(path.join(stage, "tcp.ts")).href);
 
 let passed = 0;
 const ok = (name, fn) => {
@@ -184,6 +195,136 @@ ok("repository hotfix file takes the block", () => {
   fs.copyFileSync(path.join(root, "static/hotfixes/DefaultEngine.ini"), copy);
   assert.equal(ensureXmppHotfix("2.24.50.193", 5555, copy), true);
   assert.match(fs.readFileSync(copy, "utf8"), /\[Core.Log\][\s\S]*\[OnlineSubsystemMcp.Xmpp Prod\]/);
+});
+
+// ---- TCP stream framing ----
+const HEADER = "<?xml version='1.0'?><stream:stream to='prod.ol.epicgames.com' xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams' version='1.0'>";
+const BIND = '<iq type="set" id="_xmpp_bind1" xmlns="jabber:client"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><resource>V2:Fortnite:WIN::ABC</resource></bind></iq>';
+
+ok("splitter: open, stanza and close in one chunk", () => {
+  const s = new StreamSplitter();
+  const ev = s.push(HEADER + "<presence/>" + BIND + "</stream:stream>");
+  assert.deepEqual(ev.map((e) => e.kind), ["open", "stanza", "stanza", "close"]);
+  assert.equal(ev[2].raw, BIND);
+});
+ok("splitter: byte-by-byte delivery gives the same events", () => {
+  const whole = new StreamSplitter().push(HEADER + BIND + "<presence><status>{\"a\":1}</status></presence>");
+  const s = new StreamSplitter();
+  const piecewise = [];
+  for (const ch of HEADER + BIND + "<presence><status>{\"a\":1}</status></presence>") piecewise.push(...s.push(ch));
+  assert.deepEqual(piecewise, whole);
+  assert.equal(whole.length, 3);
+});
+ok("splitter: nested elements stay inside one stanza", () => {
+  const ev = new StreamSplitter().push(HEADER + "<message><body><b>x</b></body></message>");
+  assert.equal(ev.length, 2);
+  assert.equal(ev[1].raw, "<message><body><b>x</b></body></message>");
+});
+ok("splitter: whitespace keepalives are ignored", () => {
+  const ev = new StreamSplitter().push(HEADER + " \n \n");
+  assert.deepEqual(ev.map((e) => e.kind), ["open"]);
+});
+ok("splitter: runaway input throws instead of growing forever", () => {
+  const s = new StreamSplitter(1024);
+  s.push(HEADER);
+  assert.throws(() => s.push("<message>" + "x".repeat(4096)));
+});
+
+function tcpClient() {
+  const written = [];
+  const sock = { written, ended: false, write: (d) => written.push(d), end: () => (sock.ended = true) };
+  const conn = new XmppTcpConnection(hub, sock);
+  const send = (s, step = 7) => {
+    const bytes = new TextEncoder().encode(s);
+    for (let i = 0; i < bytes.length; i += step) conn.onData(bytes.subarray(i, i + step));
+  };
+  return { sock, conn, send, out: () => written.join("") };
+}
+
+ok("tcp: full Season 1 style handshake, fragmented into 7-byte chunks", () => {
+  const c = tcpClient();
+  c.send(HEADER);
+  assert.match(c.out(), /^<\?xml version="1.0"\?><stream:stream [^>]*from="prod.ol.epicgames.com"/);
+  assert.match(c.out(), /<mechanism>PLAIN<\/mechanism>/);
+  assert.doesNotMatch(c.out(), /starttls|compression/);
+
+  c.send('<auth xmlns="urn:ietf:params:xml:ns:xmpp-sasl" mechanism="PLAIN">' + b64("tcpowner") + "</auth>");
+  assert.match(c.out(), /<success xmlns="urn:ietf:params:xml:ns:xmpp-sasl"\/>/);
+
+  c.sock.written.length = 0;
+  c.send(HEADER); // stream restart after SASL
+  assert.match(c.out(), /<stream:stream /);
+  assert.match(c.out(), /<bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"\/>/);
+  assert.match(c.out(), /<session xmlns="urn:ietf:params:xml:ns:xmpp-session"\/>/);
+  assert.doesNotMatch(c.out(), /mechanism/);
+
+  c.sock.written.length = 0;
+  c.send(BIND);
+  assert.match(c.out(), /<jid>tcpowner@prod.ol.epicgames.com\/V2:Fortnite:WIN::ABC<\/jid>/);
+  c.send('<iq type="set" id="_xmpp_session1" xmlns="jabber:client"><session xmlns="urn:ietf:params:xml:ns:xmpp-session"/></iq>');
+  assert.match(c.out(), /id="_xmpp_session1"/);
+
+  c.sock.written.length = 0;
+  const body = '{"type":"com.epicgames.party.memberdata_updated","payload":{"outfit":"CID_001"}}';
+  c.send('<message to="tcpowner@prod.ol.epicgames.com" id="m1" xmlns="jabber:client"><body>' + body + "</body></message>");
+  assert.ok(c.out().includes(body));
+  c.conn.onClose();
+});
+ok("tcp: multi-byte characters split across chunks survive", () => {
+  const c = tcpClient();
+  c.send(HEADER);
+  c.send('<auth xmlns="urn:ietf:params:xml:ns:xmpp-sasl" mechanism="PLAIN">' + b64("arabic") + "</auth>");
+  c.send(HEADER);
+  c.send(BIND);
+  c.sock.written.length = 0;
+  const body = '{"type":"com.epicgames.party.x","n":"مرحبا"}';
+  c.send('<message to="arabic@prod.ol.epicgames.com" id="m2" xmlns="jabber:client"><body>' + body + "</body></message>", 3);
+  assert.ok(c.out().includes("مرحبا"), c.out());
+  c.conn.onClose();
+});
+ok("tcp: </stream:stream> from the client closes the socket cleanly", () => {
+  const c = tcpClient();
+  c.send(HEADER);
+  c.send("</stream:stream>");
+  assert.equal(c.sock.ended, true);
+  assert.match(c.out(), /<\/stream:stream>$/);
+});
+ok("tcp: wrong SASL payload ends the stream", () => {
+  const c = tcpClient();
+  c.send(HEADER);
+  c.send('<auth xmlns="urn:ietf:params:xml:ns:xmpp-sasl">' + Buffer.from("nonsense").toString("base64") + "</auth>");
+  assert.equal(c.sock.ended, true);
+});
+ok("tcp: a TCP client and a WebSocket client can chat with each other", () => {
+  const w = login("wsfriend");
+  const c = tcpClient();
+  c.send(HEADER);
+  c.send('<auth xmlns="urn:ietf:params:xml:ns:xmpp-sasl" mechanism="PLAIN">' + b64("tcpfriend") + "</auth>");
+  c.send(HEADER);
+  c.send(BIND);
+  w.sock.out.length = 0;
+  c.send('<message to="wsfriend@prod.ol.epicgames.com" type="chat" xmlns="jabber:client"><body>hello</body></message>');
+  assert.equal(w.sock.out.length, 1);
+  assert.ok(w.sock.out[0].includes("<body>hello</body>"));
+  c.conn.onClose();
+});
+
+// ---- hotfix address format per transport ----
+ok("tcp hotfix uses a bare host, ws hotfix a ws:// address", () => {
+  const tcp = xmppHotfixBlock("2.24.50.193", 5222, "tcp");
+  assert.match(tcp, /ServerAddr="2.24.50.193"/);
+  assert.doesNotMatch(tcp, /ws:\/\//);
+  assert.doesNotMatch(tcp, /bEnableWebsockets/);
+  assert.match(xmppHotfixBlock("2.24.50.193", 5555, "ws"), /ServerAddr="ws:\/\/2.24.50.193"[\s\S]*bEnableWebsockets=true/);
+});
+ok("per-request rewrite swaps the block without duplicating it", () => {
+  const base = "[Core.Log]\nLogX=NoLogging\n";
+  const wsFile = applyXmppBlock(base, xmppHotfixBlock("h", 5555, "ws"));
+  const tcpFile = applyXmppBlock(wsFile, xmppHotfixBlock("h", 5222, "tcp"));
+  assert.equal((tcpFile.match(/SMSM-XMPP-BEGIN/g) || []).length, 1);
+  assert.match(tcpFile, /ServerAddr="h"/);
+  assert.doesNotMatch(tcpFile, /ws:\/\//);
+  assert.match(tcpFile, /\[Core.Log\]/);
 });
 
 fs.rmSync(stage, { recursive: true, force: true });

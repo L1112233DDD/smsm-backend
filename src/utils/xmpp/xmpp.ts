@@ -21,6 +21,7 @@ interface Presence {
 
 export interface XmppSession {
   socket: XmppSocket;
+  framing: "ws" | "tcp";
   streamId: string;
   authenticated: boolean;
   accountId: string;
@@ -64,9 +65,10 @@ export class XmppHub {
     return count;
   }
 
-  createSession(socket: XmppSocket): XmppSession {
+  createSession(socket: XmppSocket, framing: "ws" | "tcp" = "ws"): XmppSession {
     const session: XmppSession = {
       socket,
+      framing,
       streamId: makeId(),
       authenticated: false,
       accountId: "",
@@ -97,6 +99,7 @@ export class XmppHub {
 
     switch (root.name) {
       case "open":
+      case "stream:stream":
         return this.onOpen(session);
       case "auth":
         return this.onAuth(session, root);
@@ -114,6 +117,8 @@ export class XmppHub {
   // ---- stanza handlers -------------------------------------------------
 
   private onOpen(session: XmppSession): void {
+    if (session.framing === "tcp") return this.onStreamOpen(session);
+
     session.socket.send(
       build("open", {
         xmlns: "urn:ietf:params:xml:ns:xmpp-framing",
@@ -143,6 +148,27 @@ export class XmppHub {
     session.socket.send(
       build("stream:features", { "xmlns:stream": "http://etherx.jabber.org/streams" }, features)
     );
+  }
+
+  // Classic XMPP stream header, sent again each time the client restarts the
+  // stream (once before and once after SASL).
+  private onStreamOpen(session: XmppSession): void {
+    session.socket.send(
+      '<?xml version="1.0"?><stream:stream xmlns:stream="http://etherx.jabber.org/streams"' +
+        ' xmlns="jabber:client" from="' + DOMAIN + '" id="' + session.streamId +
+        '" version="1.0" xml:lang="en">'
+    );
+
+    const features = session.authenticated
+      ? build("bind", { xmlns: "urn:ietf:params:xml:ns:xmpp-bind" }) +
+        build("session", { xmlns: "urn:ietf:params:xml:ns:xmpp-session" })
+      : build(
+          "mechanisms",
+          { xmlns: "urn:ietf:params:xml:ns:xmpp-sasl" },
+          text("mechanism", "PLAIN")
+        );
+
+    session.socket.send(build("stream:features", {}, features));
   }
 
   private onAuth(session: XmppSession, root: XmlNode): void {
@@ -314,7 +340,11 @@ export class XmppHub {
 
   private fail(session: XmppSession): void {
     try {
-      session.socket.send(build("close", { xmlns: "urn:ietf:params:xml:ns:xmpp-framing" }));
+      session.socket.send(
+        session.framing === "tcp"
+          ? "</stream:stream>"
+          : build("close", { xmlns: "urn:ietf:params:xml:ns:xmpp-framing" })
+      );
     } catch {
       // socket already gone
     }
@@ -327,31 +357,49 @@ export class XmppHub {
 const BEGIN = "# SMSM-XMPP-BEGIN";
 const END = "# SMSM-XMPP-END";
 
-// Points the game's XMPP client at this server. The client reads these values
-// from the DefaultEngine.ini hotfix, so they are written into the served file.
-// Idempotent: any previous block is replaced.
-export function ensureXmppHotfix(host: string, port: string | number, file?: string): boolean {
-  const target = file ?? path.join(__dirname, "../../../static/hotfixes/DefaultEngine.ini");
-  const block = [
+export type XmppTransport = "ws" | "tcp";
+
+// Newer clients (UE 4.19+) connect to XMPP over a WebSocket and take a "ws://"
+// address. Older ones (such as Season 1, libjingle based) open a plain TCP
+// connection and need a bare host name.
+export function xmppHotfixBlock(host: string, port: string | number, transport: XmppTransport): string {
+  const address = transport === "ws" ? "ws://" + host : host;
+  const lines = [
     BEGIN,
     "[OnlineSubsystemMcp.Xmpp]",
     "bUseSSL=false",
-    'ServerAddr="ws://' + host + '"',
+    'ServerAddr="' + address + '"',
     "ServerPort=" + port,
     "",
     "[OnlineSubsystemMcp.Xmpp Prod]",
     "bUseSSL=false",
-    'ServerAddr="ws://' + host + '"',
+    'ServerAddr="' + address + '"',
     "ServerPort=" + port,
     "",
     "[OnlineSubsystemMcp.OnlinePartySystemMcpAdapter]",
     "bUsePartySystemV2=false",
-    "",
-    "[XMPP]",
-    "bEnableWebsockets=true",
-    END,
-    "",
-  ].join("\n");
+  ];
+  if (transport === "ws") lines.push("", "[XMPP]", "bEnableWebsockets=true");
+  lines.push(END, "");
+  return lines.join("\n");
+}
+
+// Returns `content` with the SMSM XMPP block replaced (or appended).
+export function applyXmppBlock(content: string, block: string): string {
+  const pattern = new RegExp("\\r?\\n?" + BEGIN + "[\\s\\S]*?" + END + "\\r?\\n?", "g");
+  return content.replace(pattern, "\n").replace(/\s*$/, "\n\n") + block;
+}
+
+// Points the game's XMPP client at this server. The client reads these values
+// from the DefaultEngine.ini hotfix, so they are written into the served file.
+// Idempotent: any previous block is replaced.
+export function ensureXmppHotfix(
+  host: string,
+  port: string | number,
+  file?: string,
+  transport: XmppTransport = "ws"
+): boolean {
+  const target = file ?? path.join(__dirname, "../../../static/hotfixes/DefaultEngine.ini");
 
   let current = "";
   try {
@@ -360,9 +408,7 @@ export function ensureXmppHotfix(host: string, port: string | number, file?: str
     return false;
   }
 
-  const pattern = new RegExp("\\r?\\n?" + BEGIN + "[\\s\\S]*?" + END + "\\r?\\n?", "g");
-  const stripped = current.replace(pattern, "\n");
-  const next = stripped.replace(/\s*$/, "\n\n") + block;
+  const next = applyXmppBlock(current, xmppHotfixBlock(host, port, transport));
   if (next === current) return false;
 
   fs.writeFileSync(target, next, "utf8");

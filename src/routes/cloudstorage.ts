@@ -3,6 +3,7 @@ import crypto from "crypto";
 import fs from "node:fs";
 import path from "node:path";
 import getVersion from "../utils/handlers/getVersion";
+import { applyXmppBlock, xmppHotfixBlock } from "../utils/xmpp/xmpp";
 
 // Cache for hotfix files to avoid repeated disk reads
 const hotfixCache = new Map<string, string>();
@@ -107,6 +108,19 @@ export default function () {
                  !trimmed.startsWith('+CurveTable=');
         });
         fileContent = filteredLines.join('\n');
+      }
+
+      // Season 1-4 clients speak XMPP over plain TCP (libjingle) and need a bare
+      // host name; newer ones use the WebSocket block written at startup.
+      if (fileName === "DefaultEngine.ini" && version.season >= 1 && version.season <= 4) {
+        fileContent = applyXmppBlock(
+          fileContent,
+          xmppHotfixBlock(
+            process.env.PUBLIC_HOST || "127.0.0.1",
+            process.env.XMPP_PORT || 5222,
+            "tcp"
+          )
+        );
       }
 
       if (fileName === "DefaultGame.ini") {
