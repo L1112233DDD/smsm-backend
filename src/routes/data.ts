@@ -2,6 +2,13 @@ import app from "../index";
 import axios from "axios";
 import getVersion from "../utils/handlers/getVersion";
 
+// Shown in the in-game notice at login. Override with WELCOME_TITLE /
+// WELCOME_BODY environment variables without touching the code.
+const WELCOME_TITLE = process.env.WELCOME_TITLE || "SMSM";
+const WELCOME_BODY =
+  process.env.WELCOME_BODY ||
+  "Welcome to SMSM! Enjoy the game and play fair.\nSMSM يرحب بكم! نتمنى لكم وقتاً ممتعاً ولعباً نظيفاً.";
+
 export default function () {
   app.get("/content/api/pages/fortnite-game", async (c) => {
     const version = getVersion(c);
@@ -23,9 +30,9 @@ export default function () {
                 hidden: false,
                 _type: "CommonUI Simple Message Base",
                 subgame: "br",
-                body: "@cipherfps \nDiscord: https://discord.gg/G9MAF77V7R",
-                title: "ATLAS",
-                spotlight: false,
+                body: WELCOME_BODY,
+                title: WELCOME_TITLE,
+                spotlight: true,
               },
             ],
           },
@@ -49,10 +56,10 @@ export default function () {
             _type: "Emergency Notices",
             emergencynotices: [
               {
-                hidden: false,
+                gamemodes: [], hidden: false,
                 _type: "CommonUI Emergency Notice Base",
-                title: "ATLAS",
-                body: "@cipherfps \nDiscord: https://discord.gg/G9MAF77V7R",
+                title: WELCOME_TITLE,
+                body: WELCOME_BODY,
               },
             ],
           },

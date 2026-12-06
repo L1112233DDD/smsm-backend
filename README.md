@@ -88,3 +88,27 @@ If you prefer to install manually:
 ## To-Do List
 - Arena for Latest Versions
 - Fix applying MCP for Latest Versions
+
+
+## SMSM changes (fork)
+
+This fork of [ATLAS-Backend](https://github.com/cipherfps/ATLAS-Backend) adds:
+
+- **XMPP server** (`src/utils/xmpp/`): chat, presence and party messages, so lobby updates
+  such as a changed outfit show up immediately. It shares the matchmaking WebSocket port
+  (`WS_PORT`, default `5555`); the client's `xmpp` subprotocol selects chat, anything else
+  is matchmaking.
+- **Automatic hotfix**: on start the backend writes its public address into
+  `static/hotfixes/DefaultEngine.ini` (between `# SMSM-XMPP-BEGIN` / `# SMSM-XMPP-END`),
+  which is how the game learns where chat lives. Set `PUBLIC_HOST` to the address players
+  use; it defaults to `127.0.0.1` for local play.
+- **Welcome notice**: the login notice shows `WELCOME_TITLE` / `WELCOME_BODY`
+  (defaults to an SMSM greeting).
+
+### Tests
+
+```bash
+node tests/xmpp.test.mjs   # Node 22.6+, no install needed
+```
+
+Original ATLAS-Backend credits are kept above. This fork is not affiliated with Epic Games.

@@ -1,4 +1,5 @@
 import { setStatusMessage } from "../../index";
+import { ensureXmppHotfix, XmppHub, type XmppSession } from "../xmpp/xmpp";
 
 interface MatchmakingPayload {
   region?: string;
@@ -9,31 +10,71 @@ interface MatchmakingPayload {
   version?: string;
 }
 
+type SocketData =
+  | { kind: "matchmaker" }
+  | { kind: "xmpp"; session?: XmppSession };
+
+// One shared hub: XMPP (chat, presence, party) and the matchmaking queue are
+// served from the same WebSocket port and told apart by the subprotocol the
+// client asks for ("xmpp" for chat).
+const xmppHub = new XmppHub((message) =>
+  setStatusMessage(`\x1b[35m[XMPP]\x1b[0m ${message}`)
+);
+
 export function startMatchmakingWebSocket(port: number = 5555) {
-  Bun.serve({
+  const publicHost = process.env.PUBLIC_HOST || "127.0.0.1";
+  try {
+    if (ensureXmppHotfix(publicHost, port)) {
+      setStatusMessage(`\x1b[35m[XMPP]\x1b[0m Hotfix points to ws://${publicHost}:${port}`);
+    }
+  } catch (error) {
+    console.error(`[XMPP] Could not write the XMPP hotfix: ${error}`);
+  }
+
+  Bun.serve<SocketData>({
     port,
     fetch(req, server) {
-      const success = server.upgrade(req);
-      if (success) {
+      const requested = (req.headers.get("sec-websocket-protocol") || "")
+        .toLowerCase()
+        .split(",")
+        .map((entry) => entry.trim());
+      const isXmpp = requested.includes("xmpp");
+
+      const upgraded = server.upgrade(req, {
+        data: isXmpp ? { kind: "xmpp" } : { kind: "matchmaker" },
+        headers: isXmpp ? { "Sec-WebSocket-Protocol": "xmpp" } : undefined,
+      });
+      if (upgraded) {
         return undefined;
       }
       return new Response("WebSocket upgrade failed", { status: 500 });
     },
     websocket: {
+      maxPayloadLength: 64 * 1024,
       open(ws) {
+        if (ws.data.kind === "xmpp") {
+          ws.data.session = xmppHub.createSession({
+            send: (data) => {
+              ws.send(data);
+            },
+            close: () => ws.close(),
+          });
+          return;
+        }
+
         setStatusMessage(`\x1b[33m[MATCHMAKING]\x1b[0m Connected`);
-        
+
         // Generate IDs
         const ticketId = crypto.randomUUID().replace(/-/gi, "").toUpperCase();
         const matchId = crypto.randomUUID().replace(/-/gi, "").toUpperCase();
         const sessionId = crypto.randomUUID().replace(/-/gi, "").toUpperCase();
-        
+
         // Voltronite's matchmaking sequence
         const events = [
-          { 
-            delay: 200, 
-            name: "StatusUpdate", 
-            payload: { state: "Connecting" } 
+          {
+            delay: 200,
+            name: "StatusUpdate",
+            payload: { state: "Connecting" },
           },
           {
             delay: 1000,
@@ -67,12 +108,17 @@ export function startMatchmakingWebSocket(port: number = 5555) {
           setTimeout(() => {
             if (ws.readyState === 1) { // 1 = OPEN
               ws.send(JSON.stringify({ name, payload }));
-              setStatusMessage(`\x1b[33m[MATCHMAKING]\x1b[0m ${payload.state || name}`);
+              setStatusMessage(`\x1b[33m[MATCHMAKING]\x1b[0m ${(payload as any).state || name}`);
             }
           }, delay);
         });
       },
       message(ws, message) {
+        if (ws.data.kind === "xmpp") {
+          if (ws.data.session) xmppHub.handleMessage(ws.data.session, message);
+          return;
+        }
+
         try {
           const payload = JSON.parse(message as string);
           setStatusMessage(`\x1b[33m[MATCHMAKING]\x1b[0m Message received`);
@@ -81,10 +127,14 @@ export function startMatchmakingWebSocket(port: number = 5555) {
         }
       },
       close(ws) {
+        if (ws.data.kind === "xmpp") {
+          if (ws.data.session) xmppHub.handleClose(ws.data.session);
+          return;
+        }
         setStatusMessage(`\x1b[33m[MATCHMAKING]\x1b[0m Disconnected`);
       },
       error(ws, error) {
-        console.error(`[Matchmaking] WebSocket error: ${error}`);
+        console.error(`[WebSocket:${ws.data.kind}] error: ${error}`);
       },
     },
   });
