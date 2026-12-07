@@ -51,9 +51,10 @@ export function startMatchmakingWebSocket(port: number = getConfiguredMatchmaker
         .map((entry) => entry.trim());
       const isXmpp = requested.includes("xmpp");
 
+      // Bun echoes the requested subprotocol itself; adding the header again
+      // sends it twice and strict clients reject the handshake.
       const success = server.upgrade(req, {
         data: isXmpp ? { kind: "xmpp" } : { kind: "matchmaker" },
-        headers: isXmpp ? { "Sec-WebSocket-Protocol": "xmpp" } : undefined,
       });
       if (success) {
         return undefined;
