@@ -10,3 +10,9 @@ coverage
 *.bat
 tests
 tools
+
+.wix
+installer
+atlas_gui_flutter
+temp
+deploy

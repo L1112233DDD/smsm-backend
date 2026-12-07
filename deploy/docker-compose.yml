@@ -1,0 +1,39 @@
+# SMSM backend for the Hostinger VPS (Docker Compose project "smsm-backend").
+#
+# Builds straight from this repository, so there is no file list to maintain:
+# change REF to a commit SHA (or branch) and redeploy. Pin a SHA in production.
+#
+# The STARTTLS proxy for Season 1 chat stays in its own project (smsm-xmpp-tls)
+# and reaches the plain XMPP listener on host port 5223, which must stay closed
+# in the Hostinger firewall. Public ports: 3555 (API), 5555 (matchmaking WS), 5222 (proxy).
+services:
+  backend:
+    build:
+      context: https://github.com/L1112233DDD/smsm-backend.git#smsm-gui
+    image: smsm-backend:latest
+    restart: unless-stopped
+    ports:
+      - "3555:3555"
+      - "5555:5555"
+      - "5223:5223"
+    environment:
+      PORT: "3555"
+      XMPP_PORT: "5223"
+      MATCHMAKER_IP: "2.24.50.193:5555"
+      PUBLIC_HOST: "2.24.50.193"
+      XMPP_TLS: "true"
+      XMPP_HOST: "play.smsmbot.tech"
+      XMPP_PUBLIC_PORT: "5222"
+      ATLAS_INSTALL_ROOT: "/app"
+      ATLAS_DATA_ROOT: "/data"
+    volumes:
+      - smsm-data:/data
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3555/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  smsm-data:
