@@ -3,6 +3,7 @@ import { cors } from "hono/cors";
 import fs from "node:fs";
 import path from "node:path";
 import { ensureConfigFile } from "./config/config";
+import { loadEnvConfig } from "./config/env";
 import {
   atlasDataPath,
   atlasInstallPath,
@@ -13,9 +14,15 @@ import logger from "./utils/logger/logger";
 import { startMatchmakingWebSocket } from "./utils/matchmaking/websocket";
 import { loadRoutes } from "./utils/startup/loadRoutes";
 
-const resolvedPortEnv = process.env.ATLAS_PORT ?? process.env.PORT ?? "3551";
-const parsedPort = Number(resolvedPortEnv);
-const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3551;
+// Fail fast with one readable message if an environment variable is invalid.
+let envConfig: ReturnType<typeof loadEnvConfig>;
+try {
+  envConfig = loadEnvConfig();
+} catch (error) {
+  console.error(`[CONFIG] ${(error as Error).message}`);
+  process.exit(1);
+}
+const PORT = envConfig.port;
 const DEFAULT_CURVE_PATH = "/Game/Athena/Balance/DataTables/AthenaGameData";
 
 export const app = new Hono({ strict: false });
@@ -273,15 +280,34 @@ app.use(async (c, next) => {
 await loadRoutes(path.join(__dirname, "routes"), app);
 
 const startServer = async () => {
-  startMatchmakingWebSocket();
+  const matchmaking = startMatchmakingWebSocket();
 
-  Bun.serve({
+  const server = Bun.serve({
     port: PORT,
     fetch: app.fetch,
   });
 
   logger.backend(`ATLAS started on Port ${PORT}`);
   logger.info("Backend is running. Control via GUI application.");
+
+  // Graceful shutdown (Docker/systemd send SIGTERM) and no silent crashes.
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info(`[STARTUP] ${signal} received, shutting down`);
+    try {
+      server.stop();
+      matchmaking?.stop();
+    } catch (error) {
+      logger.error(`Error while stopping servers: ${error}`);
+    }
+    setTimeout(() => process.exit(0), 250).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("unhandledRejection", (reason) => logger.error(`Unhandled rejection: ${reason}`));
+  process.on("uncaughtException", (error) => logger.error(`Uncaught exception: ${error}`));
 };
 
 startServer();

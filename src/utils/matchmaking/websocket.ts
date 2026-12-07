@@ -1,5 +1,10 @@
 import { setStatusMessage } from "../../index";
-import { getConfiguredMatchmakerPort } from "./config";
+import { getConfiguredMatchmakerPort, xmppDefaultHost } from "./config";
+import { loadEnvConfig } from "../../config/env";
+import { atlasDataPath } from "../../config/paths";
+import logger from "../logger/logger";
+import { ensureXmppHotfix, XmppHub, type XmppSession } from "../xmpp/xmpp";
+import { startXmppTcpServer } from "../xmpp/tcp";
 
 interface MatchmakingPayload {
   region?: string;
@@ -10,18 +15,64 @@ interface MatchmakingPayload {
   version?: string;
 }
 
+type SocketData =
+  | { kind: "matchmaker" }
+  | { kind: "xmpp"; session?: XmppSession };
+
+// One shared hub: XMPP (chat, presence, party) and the matchmaking queue are
+// served from the same WebSocket port and told apart by the subprotocol the
+// client asks for ("xmpp" for chat). Season 1-4 clients use the TCP listener.
+const xmppHub = new XmppHub((message) => setStatusMessage(`[XMPP] ${message}`));
+
 export function startMatchmakingWebSocket(port: number = getConfiguredMatchmakerPort()) {
-  Bun.serve({
+  const env = loadEnvConfig();
+
+  try {
+    const hotfix = atlasDataPath("static", "hotfixes", "DefaultEngine.ini");
+    if (ensureXmppHotfix(xmppDefaultHost(), port, hotfix)) {
+      setStatusMessage(`[XMPP] Hotfix points to ws://${xmppDefaultHost()}:${port}`);
+    }
+  } catch (error) {
+    logger.error(`[XMPP] Could not write the XMPP hotfix: ${error}`);
+  }
+
+  try {
+    startXmppTcpServer(xmppHub, env.xmppPort, (message) => setStatusMessage(`[XMPP] ${message}`));
+  } catch (error) {
+    logger.error(`[XMPP] Could not start the TCP listener: ${error}`);
+  }
+
+  return Bun.serve<SocketData>({
     port,
     fetch(req, server) {
-      const success = server.upgrade(req);
+      const requested = (req.headers.get("sec-websocket-protocol") || "")
+        .toLowerCase()
+        .split(",")
+        .map((entry) => entry.trim());
+      const isXmpp = requested.includes("xmpp");
+
+      const success = server.upgrade(req, {
+        data: isXmpp ? { kind: "xmpp" } : { kind: "matchmaker" },
+        headers: isXmpp ? { "Sec-WebSocket-Protocol": "xmpp" } : undefined,
+      });
       if (success) {
         return undefined;
       }
       return new Response("WebSocket upgrade failed", { status: 500 });
     },
     websocket: {
+      maxPayloadLength: 64 * 1024,
       open(ws) {
+        if (ws.data.kind === "xmpp") {
+          ws.data.session = xmppHub.createSession({
+            send: (data) => {
+              ws.send(data);
+            },
+            close: () => ws.close(),
+          });
+          return;
+        }
+
         setStatusMessage(`[MATCHMAKING] Connected`);
         
         // Generate IDs
@@ -74,6 +125,11 @@ export function startMatchmakingWebSocket(port: number = getConfiguredMatchmaker
         });
       },
       message(ws, message) {
+        if (ws.data.kind === "xmpp") {
+          if (ws.data.session) xmppHub.handleMessage(ws.data.session, message);
+          return;
+        }
+
         try {
           const payload = JSON.parse(message as string);
           setStatusMessage(`[MATCHMAKING] Message received`);
@@ -82,7 +138,14 @@ export function startMatchmakingWebSocket(port: number = getConfiguredMatchmaker
         }
       },
       close(ws) {
+        if (ws.data.kind === "xmpp") {
+          if (ws.data.session) xmppHub.handleClose(ws.data.session);
+          return;
+        }
         setStatusMessage(`[MATCHMAKING] Disconnected`);
+      },
+      error(ws, error) {
+        logger.error(`[WebSocket:${ws.data.kind}] error: ${error}`);
       },
     },
   });

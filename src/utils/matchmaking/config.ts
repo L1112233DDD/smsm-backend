@@ -106,6 +106,15 @@ export function getConfiguredMatchmakerUrl(): string {
   return `ws://${configured}`;
 }
 
+/** Host XMPP clients should use: PUBLIC_HOST, else the matchmaker host. */
+export function xmppDefaultHost(): string {
+  const fromEnv = process.env.PUBLIC_HOST?.trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  return parseHostPort(getConfiguredMatchmakerUrl())?.host ?? DEFAULT_GAME_SERVER_HOST;
+}
+
 export function getConfiguredMatchmakerPort(): number {
   const parsed = parseHostPort(getConfiguredMatchmakerUrl());
   return parsed?.port ?? DEFAULT_MATCHMAKER_PORT;

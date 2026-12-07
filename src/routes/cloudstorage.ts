@@ -5,6 +5,9 @@ import path from "node:path";
 import getVersion from "../utils/handlers/getVersion";
 import { atlasDataPath, atlasInstallPath } from "../config/paths";
 import { readConfig } from "../config/config";
+import { loadEnvConfig } from "../config/env";
+import { applyXmppBlock, xmppHotfixBlock } from "../utils/xmpp/xmpp";
+import { xmppDefaultHost } from "../utils/matchmaking/config";
 // Cache for hotfix files to avoid repeated disk reads
 const hotfixCache = new Map<
   string,
@@ -375,6 +378,21 @@ export default function () {
             REMIX_QUAIL_FRONTEND_PLAYLIST
           );
         }
+      }
+
+      // Season 1-4 clients speak XMPP over plain TCP (libjingle) and need a bare
+      // host name; newer ones use the WebSocket block written at startup.
+      if (fileName === "DefaultEngine.ini" && version.season >= 1 && version.season <= 4) {
+        const env = loadEnvConfig();
+        fileContent = applyXmppBlock(
+          fileContent,
+          xmppHotfixBlock(
+            env.xmppHost || xmppDefaultHost(),
+            env.xmppPublicPort,
+            "tcp",
+            env.xmppTls
+          )
+        );
       }
 
       if (fileName === "DefaultEngine.ini" && version.build >= 32.1 && version.build < 33) {

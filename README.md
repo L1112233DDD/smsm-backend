@@ -77,3 +77,13 @@ If you want to contribute just fork this repository and make a pull request!
 ## To-Do List
 - Arena for Latest Versions
 - Fix applying MCP for Latest Versions
+
+
+## SMSM additions
+
+This fork tracks the latest upstream ATLAS (`gui` line, with the Flutter GUI) and adds:
+
+- **XMPP chat server** (`src/utils/xmpp/`): chat, presence and parties. WebSocket on the matchmaker port for newer clients; plain TCP (`XMPP_PORT`, default 5222) for Season 1-4.
+- **XMPP over TLS** for Season 1 (UE4.16 only trusts the CAs in its 2017 pak and checks the domain): set `XMPP_TLS=true`, `XMPP_HOST` (domain with a ZeroSSL/USERTrust-chained cert) and `XMPP_PUBLIC_PORT`, and run `tools/xmpp-tls-proxy.mjs` in front of the plain listener.
+- **Ops:** `GET /healthz` and `GET /readyz`, graceful shutdown on SIGTERM/SIGINT, validated environment config (`.env.example`), `Dockerfile` with healthcheck, CI (tests plus boot smoke test).
+- **Tests:** `npm test` (Node 24+, no dependencies).
