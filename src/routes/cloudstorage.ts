@@ -116,9 +116,10 @@ export default function () {
         fileContent = applyXmppBlock(
           fileContent,
           xmppHotfixBlock(
-            process.env.PUBLIC_HOST || "127.0.0.1",
-            process.env.XMPP_PORT || 5222,
-            "tcp"
+            process.env.XMPP_HOST || process.env.PUBLIC_HOST || "127.0.0.1",
+            process.env.XMPP_PUBLIC_PORT || process.env.XMPP_PORT || 5222,
+            "tcp",
+            process.env.XMPP_TLS === "true"
           )
         );
       }

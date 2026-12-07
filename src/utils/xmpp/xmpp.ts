@@ -362,24 +362,45 @@ export type XmppTransport = "ws" | "tcp";
 // Newer clients (UE 4.19+) connect to XMPP over a WebSocket and take a "ws://"
 // address. Older ones (such as Season 1, libjingle based) open a plain TCP
 // connection and need a bare host name.
-export function xmppHotfixBlock(host: string, port: string | number, transport: XmppTransport): string {
+//
+// With `tls` (TCP only) the client is told to use STARTTLS and to verify the
+// certificate against `host`, which therefore has to be a real domain name.
+export function xmppHotfixBlock(
+  host: string,
+  port: string | number,
+  transport: XmppTransport,
+  tls = false
+): string {
   const address = transport === "ws" ? "ws://" + host : host;
+  const useTls = tls && transport === "tcp";
+  const ssl = useTls ? "bUseSSL=true" : "bUseSSL=false";
+  const domain = useTls ? ['Domain="' + host + '"'] : [];
   const lines = [
     BEGIN,
     "[OnlineSubsystemMcp.Xmpp]",
-    "bUseSSL=false",
+    ssl,
+    "bUsePlainTextAuth=true",
+    ...domain,
     'ServerAddr="' + address + '"',
     "ServerPort=" + port,
     "",
     "[OnlineSubsystemMcp.Xmpp Prod]",
-    "bUseSSL=false",
+    ssl,
+    "bUsePlainTextAuth=true",
+    ...domain,
     'ServerAddr="' + address + '"',
     "ServerPort=" + port,
+    "",
+    "[OnlineSubsystemMcp]",
+    "bUsePartySystemV2=false",
+    "bEnableXmppPresence=true",
+    "bEnableXmppChat=true",
     "",
     "[OnlineSubsystemMcp.OnlinePartySystemMcpAdapter]",
     "bUsePartySystemV2=false",
   ];
   if (transport === "ws") lines.push("", "[XMPP]", "bEnableWebsockets=true");
+  else if (useTls) lines.push("", "[XMPP]", "bEnableWebsockets=false");
   lines.push(END, "");
   return lines.join("\n");
 }

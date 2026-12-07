@@ -317,6 +317,16 @@ ok("tcp hotfix uses a bare host, ws hotfix a ws:// address", () => {
   assert.doesNotMatch(tcp, /bEnableWebsockets/);
   assert.match(xmppHotfixBlock("2.24.50.193", 5555, "ws"), /ServerAddr="ws:\/\/2.24.50.193"[\s\S]*bEnableWebsockets=true/);
 });
+ok("tls hotfix enables SSL, sets the domain and disables websockets", () => {
+  const tls = xmppHotfixBlock("play.example.com", 5222, "tcp", true);
+  assert.equal((tls.match(/bUseSSL=true/g) || []).length, 2);
+  assert.equal((tls.match(/Domain="play.example.com"/g) || []).length, 2);
+  assert.match(tls, /ServerAddr="play.example.com"/);
+  assert.match(tls, /\[XMPP\]\s*bEnableWebsockets=false/);
+  assert.match(tls, /bEnableXmppChat=true/);
+  assert.doesNotMatch(xmppHotfixBlock("h", 5222, "tcp"), /bUseSSL=true/);
+  assert.doesNotMatch(xmppHotfixBlock("h", 5555, "ws", true), /bUseSSL=true/);
+});
 ok("per-request rewrite swaps the block without duplicating it", () => {
   const base = "[Core.Log]\nLogX=NoLogging\n";
   const wsFile = applyXmppBlock(base, xmppHotfixBlock("h", 5555, "ws"));

@@ -112,3 +112,13 @@ node tests/xmpp.test.mjs   # Node 22.6+, no install needed
 ```
 
 Original ATLAS-Backend credits are kept above. This fork is not affiliated with Epic Games.
+### Season 1 chat over TLS (STARTTLS)
+
+Season 1 clients only accept a TLS certificate from a CA listed in their 2017 `.pak`
+(ZeroSSL, Sectigo, DigiCert, GlobalSign... but not Let's Encrypt) and verify it against a
+real domain name. `tools/xmpp-tls-proxy.mjs` answers STARTTLS on the public port and pipes
+the decrypted stream to the backend's plain XMPP listener.
+
+Backend env: `XMPP_TLS=true`, `XMPP_HOST=<your domain>`, `XMPP_PUBLIC_PORT=5222`,
+`XMPP_PORT=5223` (plain listener, keep it on localhost). Proxy env: `LISTEN_PORT`,
+`BACKEND_HOST`, `BACKEND_PORT`, `TLS_CERT` (full chain), `TLS_KEY` (RSA key).
