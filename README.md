@@ -90,6 +90,29 @@ If you prefer to install manually:
 - Fix applying MCP for Latest Versions
 
 
+## Running as a service (Docker / VPS)
+
+With no terminal attached (Docker, systemd) the backend runs **headless**: no menu, no banner,
+no upstream "new version" gate, plain log lines. Force it anywhere with `SMSM_HEADLESS=true`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | 3551 | HTTP API |
+| `MATCHMAKING_PORT` | 5555 | WebSocket matchmaking / XMPP-over-WebSocket |
+| `XMPP_PORT` | 5222 | Plain-TCP XMPP (Season 1-4) |
+| `PUBLIC_HOST` | 127.0.0.1 | Host written into the XMPP hotfix |
+| `SMSM_HEADLESS` | auto | Disable menu/banner/update gate |
+| `SMSM_SKIP_UPDATE_CHECK` | auto (on when headless) | Never block startup on upstream version |
+| `LOG_LEVEL` | info | `debug`, `info`, `warn`, `error`, `silent` |
+| `LOG_FORMAT` | pretty | `pretty` or `json` (one line per record, for log shipping) |
+
+Invalid values stop startup with a single message listing every problem. See `.env.example`.
+
+- **Health:** `GET /healthz` (process up, version, uptime) and `GET /readyz` (data directories present, 503 if not).
+- **Shutdown:** `SIGTERM`/`SIGINT` stop the listeners cleanly; unhandled errors are logged instead of silently lost.
+- **Docker:** `docker build -t smsm-backend .` (image has a built-in healthcheck on `/readyz`).
+- **Tests:** `npm test` (Node 24+, no dependencies). CI runs them plus a boot smoke test on every push.
+
 ## SMSM changes (fork)
 
 This fork of [ATLAS-Backend](https://github.com/cipherfps/ATLAS-Backend) adds:

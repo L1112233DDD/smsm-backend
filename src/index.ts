@@ -11,7 +11,18 @@ import ini from "ini";
 import { startMatchmakingWebSocket } from "./utils/matchmaking/websocket";
 import CheckForUpdate from "./utils/checkforupdate";
 
-const PORT = process.env.PORT || 3551;
+import { loadConfig } from "./config/env";
+
+// Fail fast with one readable message if an environment variable is invalid.
+let config: ReturnType<typeof loadConfig>;
+try {
+  config = loadConfig(process.env, Boolean(process.stdin.isTTY && process.stdout.isTTY));
+} catch (error) {
+  console.error(`\x1b[31m[CONFIG]\x1b[0m ${(error as Error).message}`);
+  process.exit(1);
+}
+
+const PORT = config.port;
 const app = new Hono({ strict: false });
 
 // Version: 1.0.1 - Update notification system is now working!
@@ -23,6 +34,12 @@ let shouldRefreshMenu = false;
 
 // Export function to update status message from other modules
 export function setStatusMessage(message: string) {
+  // Headless (Docker/service): plain log lines. The menu redraw below clears
+  // the console, which would wipe the logs on every status update.
+  if (config.headless) {
+    logger.backend(message);
+    return;
+  }
   // Add timestamp
   const now = new Date();
   let hours = now.getHours();
@@ -2560,16 +2577,45 @@ async function checkForUpdates() {
 
 // Start the server with Bun
 const startServer = async () => {
-  const canContinue = await checkForUpdates();
-  if (!canContinue) return;
-  // Now clear and start the server
-  console.clear();
+  // The upstream "new version available" gate only makes sense for a person at
+  // a terminal. Headless runs (Docker, services) must never be blocked by it.
+  if (!config.skipUpdateCheck) {
+    const canContinue = await checkForUpdates();
+    if (!canContinue) return;
+  }
+  if (!config.headless) console.clear();
+
   // Start matchmaking WebSocket server
-  startMatchmakingWebSocket(5555);
-  Bun.serve({
+  const matchmaking = startMatchmakingWebSocket(config.matchmakingPort);
+  const server = Bun.serve({
     port: PORT,
     fetch: app.fetch,
   });
+  logger.startup(
+    `SMSM backend listening on :${PORT} (matchmaking :${config.matchmakingPort}, xmpp :${config.xmppPort}, ${config.headless ? "headless" : "interactive"})`
+  );
+
+  // Graceful shutdown: stop accepting connections, then exit.
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.startup(`${signal} received, shutting down`);
+    try {
+      server.stop();
+      matchmaking?.stop();
+    } catch (error) {
+      logger.error("Error while stopping servers", error);
+    }
+    setTimeout(() => process.exit(0), 250).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("unhandledRejection", (reason) => logger.error("Unhandled rejection", reason));
+  process.on("uncaughtException", (error) => logger.error("Uncaught exception", error));
+
+  if (config.headless) return; // no menu without a terminal
+
   // Wait for Bun's startup message to print
   await new Promise(resolve => setTimeout(resolve, 100));
   await runInteractiveCLI();
